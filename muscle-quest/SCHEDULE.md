@@ -147,6 +147,7 @@ phase you're in from the calendar, swaps andro doses for Alpha-AF
 automatically on PCT day 1, and shifts the schedule on weekends. Reminders
 are phase-aware too: dose + wake-up (4:30 AM weekdays / 6:30 AM weekends on
 cycle, Alpha-AF at breakfast during PCT), the PM dose window (4:30 / 6:30 PM,
-on-cycle only), and an evening wind-down — scheduled as exact alarms so Doze
-can't hold them past the dose window. Set your cycle start date in Settings
+on-cycle only), and an evening wind-down. Allow "Alarms & reminders" for the
+app (Android 12+) so they fire to the minute; without it, Android may batch
+them by up to an hour. Set your cycle start date in Settings
 and it builds this entire plan for you, every day, for the full run.

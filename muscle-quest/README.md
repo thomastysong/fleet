@@ -30,10 +30,13 @@ plan into a daily game.
 - **Progress** — level + rank (Rookie → Living Legend), body-weight chart with
   least-squares trend line vs your lean-bulk band (0.25–0.5% BW/week),
   lifetime volume, and 13 unlockable achievements.
-- **Reminders** — dose + wake-up, PM dose window, and wind-down notifications,
-  scheduled as exact alarms (Doze-proof), phase-aware (Alpha-AF copy during
-  PCT, no dose prompts off-cycle) and weekend-shifted. Survives reboots and
-  timezone changes; toggleable in Settings.
+- **Reminders** — dose + wake-up, PM dose window, Alpha-AF (during PCT) and
+  wind-down notifications. Phase-aware (no andro dose prompts once PCT
+  starts, none at all off-cycle) and weekend-shifted. They fire to the minute
+  when Android allows exact alarms (Settings → Alarms & reminders on
+  Android 12+); otherwise Android may batch them by up to an hour.
+  Survives reboots, including before the first unlock, and timezone changes;
+  toggleable in Settings.
 - **Phase-aware** — on PCT day 1 the andro dose tasks disappear and
   Alpha-AF (3 caps with first meal) appears, automatically. Weekends shift
   the schedule later and swap training for active recovery.
