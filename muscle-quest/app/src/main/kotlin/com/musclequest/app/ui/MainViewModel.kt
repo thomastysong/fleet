@@ -7,6 +7,7 @@ import com.musclequest.app.MuscleQuestApp
 import com.musclequest.app.data.AppDatabase
 import com.musclequest.app.data.Completion
 import com.musclequest.app.data.FoodEntry
+import com.musclequest.app.data.PrResult
 import com.musclequest.app.data.Repository
 import com.musclequest.app.data.Settings
 import com.musclequest.app.data.SettingsStore
@@ -34,9 +35,7 @@ import com.musclequest.app.domain.PlannedTask
 import com.musclequest.app.domain.StatsSnapshot
 import com.musclequest.app.domain.WorkoutPlan
 import com.musclequest.app.domain.Xp
-import java.time.Instant
 import java.time.LocalDate
-import java.time.LocalTime
 import java.time.ZoneId
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.Channel
@@ -135,13 +134,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         statusFlow,
         recentCompletions,
         repo.completionDao.totalXp(),
-    ) { (date, s, status), recent, totalXp ->
+    ) { (date, _, status), recent, totalXp ->
         val epochDay = date.toEpochDay()
         val tasks = DailyPlanner.tasksFor(date, status)
         val todayRows = recent.filter { it.epochDay == epochDay }
         val doneIds = todayRows.map { it.taskId }.toSet()
         val perfect = tasks.all { it.id in doneIds }
-        val streak = computeStreak(date, s, recent, includeToday = perfect)
+        val streak = computeStreak(date, recent, includeToday = perfect)
         TodayUiState(
             date = date,
             status = status,
@@ -312,17 +311,21 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             val pr = repo.logSet(today.value, exercise, weightLbs, reps, System.currentTimeMillis())
             _events.send(
-                if (pr) {
-                    "NEW PR on $exercise — ${weightLbs.trimZeros()} lb! +${DailyPlanner.PR_XP} XP 🎉"
-                } else {
-                    "Set logged: $exercise ${weightLbs.trimZeros()} lb × $reps"
+                when (pr) {
+                    PrResult.NEW_PR ->
+                        "NEW PR on $exercise — ${weightLbs.trimZeros()} lb! +${DailyPlanner.PR_XP} XP 🎉"
+                    // One PR bonus per exercise per day: it already moved to this set.
+                    PrResult.PR_RAISED ->
+                        "PR raised on $exercise — ${weightLbs.trimZeros()} lb! 🎉"
+                    PrResult.NONE ->
+                        "Set logged: $exercise ${weightLbs.trimZeros()} lb × $reps"
                 },
             )
         }
     }
 
     fun deleteSet(set: WorkoutSet) {
-        viewModelScope.launch { repo.deleteSet(set) }
+        viewModelScope.launch { repo.deleteSet(set, System.currentTimeMillis()) }
     }
 
     fun logWeight(weightLbs: Double) {
@@ -367,6 +370,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun setActivity(level: ActivityLevel) = viewModelScope.launch { settingsStore.setActivity(level) }
     fun setSurplus(kcal: Int) = viewModelScope.launch { settingsStore.setSurplus(kcal) }
 
+    /** Profile weight used for the targets until the first weigh-in is logged. */
+    fun setStartWeight(lbs: Int) = viewModelScope.launch { settingsStore.setStartWeight(lbs) }
+
     // Cycle changes move phase boundaries, so reminder alarms are re-derived
     // after every write (sequentially, to avoid racing the DataStore read).
     fun setCycleStart(date: LocalDate) = viewModelScope.launch {
@@ -386,48 +392,74 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /**
      * Streak = consecutive perfect days ending yesterday (plus today when
-     * [includeToday]). A perfect day means every planned task for that date
-     * was checked off.
+     * [includeToday]). Past days count from their stored outcome, the
+     * perfect-day bonus row banked when the day's last task was checked off
+     * (and revoked on any uncheck), not by re-deriving that day's plan from
+     * the current cycle settings.
      */
     private fun computeStreak(
         date: LocalDate,
-        settings: Settings,
         recent: List<Completion>,
         includeToday: Boolean,
     ): Int {
-        val byDay = recent.groupBy({ it.epochDay }, { it.taskId })
-        var streak = if (includeToday) 1 else 0
-        var d = date.minusDays(1)
-        while (streak <= 365) {
-            val status = CycleEngine.status(d, settings.cycleStart, settings.activeWeeks)
-            val planned = DailyPlanner.tasksFor(d, status).map { it.id }
-            val done = byDay[d.toEpochDay()].orEmpty().toSet()
-            if (planned.all { it in done }) {
-                streak++
-                d = d.minusDays(1)
-            } else {
-                break
-            }
-        }
-        return streak
+        val perfectDays = recent
+            .filter { it.taskId == DailyPlanner.PERFECT_DAY_TASK_ID }
+            .mapTo(HashSet()) { it.epochDay }
+        return Xp.streak(perfectDays, date.toEpochDay(), todayPerfect = includeToday)
     }
+
+    /** Everything the achievement watcher reacts to, captured together. */
+    private class AchievementInputs(
+        val settings: Settings,
+        val status: CycleStatus,
+        val today: TodayUiState,
+        val progress: ProgressUiState,
+        val foodLoggedDays: Int,
+    )
 
     private fun watchAchievements() {
         viewModelScope.launch {
             // Guards against re-announcing an unlock while progressState is
             // still catching up to the freshly inserted row.
             val announced = mutableSetOf<String>()
-            combine(todayState, progressState) { t, p -> t to p }
-                .collect { (t, p) ->
-                    val status = t.status ?: return@collect
+            combine(
+                statusFlow,
+                todayState,
+                progressState,
+                // Live, so logging food on a new day re-checks Fuel Accountant
+                // even when no completion row changes.
+                repo.foodDao.daysLogged(),
+            ) { (_, s, status), t, p, foodDays -> AchievementInputs(s, status, t, p, foodDays) }
+                .collect { input ->
+                    val t = input.today
+                    val p = input.progress
+                    if (t.status == null) return@collect // todayState hasn't loaded yet
+                    // Phase and cycle windows come from one settings snapshot, so
+                    // a just-changed start date can't mix old and new values.
+                    val s = input.settings
+                    val status = input.status
                     val started = status.daysUntilStart == 0
                     val pastActive = started && status.phase != Phase.ON_CYCLE
                     val pastPct = started &&
                         (status.phase == Phase.RECOVERY || status.phase == Phase.MAINTENANCE)
+                    // Full Send and Landed the Plane count only work dated inside
+                    // their windows, so moving the start date into the past (or a
+                    // workout before the cycle) can't unlock them.
+                    val cycleWorkouts = if (pastActive) {
+                        val active = CycleEngine.activeEpochDays(s.cycleStart, s.activeWeeks)
+                        repo.completionDao.countForTaskBetween("workout", active.first, active.last)
+                    } else {
+                        0
+                    }
+                    val pctDoseDays = if (pastPct) {
+                        val pct = CycleEngine.pctEpochDays(s.cycleStart, s.activeWeeks)
+                        repo.completionDao.countForTaskBetween("pct_dose", pct.first, pct.last)
+                    } else {
+                        0
+                    }
                     val zone = ZoneId.systemDefault()
-                    val sixAm = LocalTime.of(6, 0)
                     val earlyWorkouts = repo.completionDao.workoutCompletionTimes().count {
-                        Instant.ofEpochMilli(it).atZone(zone).toLocalTime().isBefore(sixAm)
+                        Achievements.isEarlyWorkout(it, zone)
                     }
                     val stats = StatsSnapshot(
                         workoutsCompleted = p.workoutsCompleted,
@@ -439,13 +471,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         waterGoalDays = repo.completionDao.waterGoalDays().first(),
                         level = t.level.level,
                         phase = status.phase,
-                        // Only counts when they actually trained during the cycle,
-                        // so a fresh install dated in the past doesn't auto-unlock.
-                        cycleCompleted = pastActive && p.workoutsCompleted > 0,
-                        pctCompleted = pastPct && p.workoutsCompleted > 0,
+                        cycleCompleted = pastActive && cycleWorkouts > 0,
+                        pctCompleted = pastPct && pctDoseDays >= Achievements.PCT_DOSE_DAYS_REQUIRED,
                         proteinTargetDays =
                             repo.completionDao.countForTask(DailyPlanner.FUEL_PROTEIN_TASK_ID),
-                        foodLoggedDays = repo.foodDao.daysLogged().first(),
+                        foodLoggedDays = input.foodLoggedDays,
                     )
                     // Unlock state is read from the DAO, not the progressState
                     // snapshot: at startup that StateFlow still holds its empty

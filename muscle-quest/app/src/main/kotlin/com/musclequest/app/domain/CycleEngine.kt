@@ -37,6 +37,18 @@ object CycleEngine {
     const val DEFAULT_ACTIVE_WEEKS = 4
     const val MAX_ACTIVE_WEEKS = 8
 
+    /** Epoch days of the active (ON_CYCLE) block, inclusive. */
+    fun activeEpochDays(cycleStart: LocalDate, activeWeeks: Int): LongRange {
+        val first = cycleStart.toEpochDay()
+        return first..(first + activeWeeks * 7L - 1)
+    }
+
+    /** Epoch days of PCT, inclusive: the [PCT_DAYS] right after the active block. */
+    fun pctEpochDays(cycleStart: LocalDate, activeWeeks: Int): LongRange {
+        val first = activeEpochDays(cycleStart, activeWeeks).last + 1
+        return first..(first + PCT_DAYS - 1)
+    }
+
     fun status(today: LocalDate, cycleStart: LocalDate, activeWeeks: Int): CycleStatus {
         val onDays = activeWeeks * 7
         val day = ChronoUnit.DAYS.between(cycleStart, today).toInt()

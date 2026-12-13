@@ -38,6 +38,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -53,6 +54,7 @@ import com.musclequest.app.ui.components.MacroBar
 import com.musclequest.app.ui.components.ProgressRing
 import com.musclequest.app.ui.theme.Ember
 import com.musclequest.app.ui.theme.MQ
+import com.musclequest.app.ui.toWholeNumberOrNull
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -67,7 +69,7 @@ fun FuelScreen(
     onLogCustom: (String, Int, Int, Int, Int) -> Unit, // name, kcal, proteinG, carbsG, fatG
     onDelete: (FoodEntry) -> Unit,
 ) {
-    var showCustomDialog by remember { mutableStateOf(false) }
+    var showCustomDialog by rememberSaveable { mutableStateOf(false) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -355,12 +357,12 @@ private fun CustomEntryDialog(
     onConfirm: (String, Int, Int, Int, Int) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    var name by remember { mutableStateOf("") }
-    var kcal by remember { mutableStateOf("") }
-    var protein by remember { mutableStateOf("") }
-    var carbs by remember { mutableStateOf("") }
-    var fat by remember { mutableStateOf("") }
-    val kcalValue = kcal.toIntOrNull() ?: 0
+    var name by rememberSaveable { mutableStateOf("") }
+    var kcal by rememberSaveable { mutableStateOf("") }
+    var protein by rememberSaveable { mutableStateOf("") }
+    var carbs by rememberSaveable { mutableStateOf("") }
+    var fat by rememberSaveable { mutableStateOf("") }
+    val kcalValue = kcal.toWholeNumberOrNull() ?: 0
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -391,9 +393,9 @@ private fun CustomEntryDialog(
                     onConfirm(
                         name.trim(),
                         kcalValue,
-                        protein.toIntOrNull() ?: 0,
-                        carbs.toIntOrNull() ?: 0,
-                        fat.toIntOrNull() ?: 0,
+                        protein.toWholeNumberOrNull() ?: 0,
+                        carbs.toWholeNumberOrNull() ?: 0,
+                        fat.toWholeNumberOrNull() ?: 0,
                     )
                 },
             ) { Text("Log it") }
@@ -413,7 +415,12 @@ private fun MacroField(
 ) {
     OutlinedTextField(
         value = value,
-        onValueChange = { new -> onChange(new.filter { it.isDigit() }.take(5)) },
+        // Whole numbers only. Reject the edit rather than stripping characters:
+        // filtering "12.5" down to "125" would silently log 10x the grams.
+        onValueChange = { new ->
+            val trimmed = new.trim()
+            if (trimmed.length <= 5 && trimmed.all { it.isDigit() }) onChange(trimmed)
+        },
         label = { Text(label) },
         singleLine = true,
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),

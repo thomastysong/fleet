@@ -53,6 +53,7 @@ import com.musclequest.app.ui.ProgressUiState
 import com.musclequest.app.ui.TodayUiState
 import com.musclequest.app.ui.components.ProgressRing
 import com.musclequest.app.ui.theme.Ember
+import com.musclequest.app.ui.toDecimalOrNull
 
 @Composable
 fun ProgressScreen(
@@ -282,12 +283,12 @@ private fun WeightCard(weights: List<WeightEntry>, onLogWeight: (Double) -> Unit
                 Spacer(Modifier.width(8.dp))
                 Button(
                     onClick = {
-                        weightText.toDoubleOrNull()?.let {
+                        weightText.toDecimalOrNull()?.takeIf { it in 50.0..500.0 }?.let {
                             onLogWeight(it)
                             weightText = ""
                         }
                     },
-                    enabled = weightText.toDoubleOrNull()?.let { it in 50.0..500.0 } == true,
+                    enabled = weightText.toDecimalOrNull()?.let { it in 50.0..500.0 } == true,
                 ) {
                     Text("Log")
                 }

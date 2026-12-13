@@ -14,12 +14,8 @@ interface CompletionDao {
     @Query("DELETE FROM completions WHERE epochDay = :epochDay AND taskId = :taskId")
     suspend fun delete(epochDay: Long, taskId: String)
 
-    @Query(
-        "DELETE FROM completions WHERE id = (SELECT id FROM completions " +
-            "WHERE epochDay = :epochDay AND taskId LIKE :taskIdPattern " +
-            "ORDER BY completedAtMillis DESC LIMIT 1)",
-    )
-    suspend fun deleteLatestMatching(epochDay: Long, taskIdPattern: String)
+    @Query("DELETE FROM completions WHERE id = :id")
+    suspend fun deleteById(id: Long)
 
     @Query("SELECT * FROM completions WHERE epochDay = :epochDay")
     fun forDay(epochDay: Long): Flow<List<Completion>>
@@ -51,6 +47,13 @@ interface CompletionDao {
     @Query("SELECT COUNT(*) FROM completions WHERE taskId = :taskId")
     suspend fun countForTask(taskId: String): Int
 
+    /** Days (inclusive range) on which [taskId] was completed; at most one row per day. */
+    @Query(
+        "SELECT COUNT(*) FROM completions WHERE taskId = :taskId " +
+            "AND epochDay BETWEEN :fromEpochDay AND :toEpochDay",
+    )
+    suspend fun countForTaskBetween(taskId: String, fromEpochDay: Long, toEpochDay: Long): Int
+
     @Query("SELECT COUNT(*) FROM completions WHERE epochDay = :epochDay AND taskId = :taskId")
     suspend fun existsForDay(epochDay: Long, taskId: String): Int
 }
@@ -75,8 +78,9 @@ interface FoodDao {
 
 @Dao
 interface WorkoutSetDao {
+    /** Returns the new row id. */
     @Insert
-    suspend fun insert(set: WorkoutSet)
+    suspend fun insert(set: WorkoutSet): Long
 
     @Query("DELETE FROM workout_sets WHERE id = :id")
     suspend fun delete(id: Long)
@@ -84,8 +88,22 @@ interface WorkoutSetDao {
     @Query("SELECT * FROM workout_sets WHERE epochDay = :epochDay ORDER BY id")
     fun forDay(epochDay: Long): Flow<List<WorkoutSet>>
 
-    @Query("SELECT MAX(weightLbs) FROM workout_sets WHERE exercise = :exercise")
-    suspend fun maxWeightFor(exercise: String): Double?
+    /** Heaviest completed set (reps > 0) of [exercise] on any day before [beforeEpochDay]; null if none. */
+    @Query(
+        "SELECT MAX(weightLbs) FROM workout_sets " +
+            "WHERE exercise = :exercise AND epochDay < :beforeEpochDay AND reps > 0",
+    )
+    suspend fun bestBefore(exercise: String, beforeEpochDay: Long): Double?
+
+    @Query("SELECT * FROM workout_sets WHERE exercise = :exercise AND epochDay = :epochDay ORDER BY id")
+    suspend fun forExerciseOnDay(exercise: String, epochDay: Long): List<WorkoutSet>
+
+    /** Flags [prSetId] as the exercise-day's PR and clears the flag on every other set that day. */
+    @Query(
+        "UPDATE workout_sets SET isPr = CASE WHEN id = :prSetId THEN 1 ELSE 0 END " +
+            "WHERE exercise = :exercise AND epochDay = :epochDay",
+    )
+    suspend fun setPrFlag(exercise: String, epochDay: Long, prSetId: Long)
 
     @Query("SELECT COALESCE(SUM(weightLbs * reps), 0) FROM workout_sets")
     fun totalVolume(): Flow<Double>

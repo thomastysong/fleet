@@ -3,8 +3,9 @@
 
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
-    <!-- Exact dose-window alarms; ReminderScheduler falls back to
-         setAndAllowWhileIdle when the user hasn't granted exact alarms. -->
+    <!-- Exact dose-window alarms. Denied by default on Android 14+; Settings
+         offers the grant, and ReminderScheduler falls back to (up to 1 h late)
+         setAndAllowWhileIdle until the user allows exact alarms. -->
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
 
     <application
@@ -24,17 +25,24 @@
             </intent-filter>
         </activity>
 
+        <!-- Direct-boot aware so reminders keep firing after an overnight
+             reboot before the first unlock. Both only use device-protected
+             storage while the user is locked. -->
         <receiver
             android:name=".notifications.ReminderReceiver"
+            android:directBootAware="true"
             android:exported="false" />
 
         <receiver
             android:name=".notifications.BootReceiver"
+            android:directBootAware="true"
             android:exported="false">
             <intent-filter>
+                <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
                 <action android:name="android.intent.action.TIMEZONE_CHANGED" />
                 <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED" />
             </intent-filter>
         </receiver>
     </application>

@@ -54,4 +54,21 @@ object Xp {
 
     /** Extra XP layered onto the perfect-day bonus: +2 per streak day, capped at +20. */
     fun streakBonus(streakDays: Int): Int = (streakDays * 2).coerceAtMost(20)
+
+    /**
+     * Perfect-day streak from stored outcomes: consecutive days ending
+     * yesterday that banked the perfect-day bonus ([perfectEpochDays]), plus
+     * today when [todayPerfect]. Past days are never re-judged against the
+     * current plan, so changing the cycle settings can't rewrite history.
+     * The walk stops after about a year.
+     */
+    fun streak(perfectEpochDays: Set<Long>, todayEpochDay: Long, todayPerfect: Boolean): Int {
+        var streak = if (todayPerfect) 1 else 0
+        var day = todayEpochDay - 1
+        while (streak <= 365 && day in perfectEpochDays) {
+            streak++
+            day--
+        }
+        return streak
+    }
 }

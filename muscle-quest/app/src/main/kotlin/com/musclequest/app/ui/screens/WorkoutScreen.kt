@@ -61,6 +61,8 @@ import com.musclequest.app.ui.ExerciseStats
 import com.musclequest.app.ui.WorkoutUiState
 import com.musclequest.app.ui.components.ProgressRing
 import com.musclequest.app.ui.theme.MQ
+import com.musclequest.app.ui.toDecimalOrNull
+import com.musclequest.app.ui.toWholeNumberOrNull
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 
@@ -77,17 +79,20 @@ fun WorkoutScreen(
         return
     }
 
-    // One shared rest timer for the whole screen: exercise name -> end timestamp.
-    // Wall-clock based (System.currentTimeMillis) so it survives recomposition.
-    var restTimer by remember { mutableStateOf<Pair<String, Long>?>(null) }
+    // One shared rest timer for the whole screen: exercise name + end timestamp.
+    // Saveable, so it survives tab switches, rotation and process death. The end time is
+    // wall-clock based (System.currentTimeMillis), so the countdown resumes where it should.
+    var restExercise by rememberSaveable { mutableStateOf<String?>(null) }
+    var restEndAt by rememberSaveable { mutableLongStateOf(0L) }
     var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(restTimer) {
-        val timer = restTimer ?: return@LaunchedEffect
+    LaunchedEffect(restExercise, restEndAt) {
+        if (restExercise == null) return@LaunchedEffect
+        val endAt = restEndAt
         while (true) {
             val now = System.currentTimeMillis()
             nowMillis = now
-            if (now >= timer.second) {
-                restTimer = null
+            if (now >= endAt) {
+                restExercise = null
                 break
             }
             delay(1000L)
@@ -118,7 +123,8 @@ fun WorkoutScreen(
                     onRestStart = {
                         val start = System.currentTimeMillis()
                         nowMillis = start
-                        restTimer = exercise.name to (start + exercise.restSec * 1000L)
+                        restEndAt = start + exercise.restSec * 1000L
+                        restExercise = exercise.name
                     },
                 )
             }
@@ -143,21 +149,23 @@ fun WorkoutScreen(
         }
 
         // Rest countdown pill, pinned near the top; tap to cancel.
+        // The time check keeps a rest that already ran out while the screen was away
+        // (another tab, or the process was killed) from flashing back as "0:00".
         AnimatedVisibility(
-            visible = restTimer != null,
+            visible = restExercise != null && nowMillis < restEndAt,
             enter = fadeIn() + slideInVertically { -it },
             exit = fadeOut() + slideOutVertically { -it },
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .padding(top = 10.dp),
         ) {
-            val timer = restTimer ?: return@AnimatedVisibility
+            val name = restExercise ?: return@AnimatedVisibility
             RestTimerPill(
-                exerciseName = timer.first,
-                endAtMillis = timer.second,
+                exerciseName = name,
+                endAtMillis = restEndAt,
                 nowMillis = nowMillis,
-                totalSec = workout.exercises.firstOrNull { it.name == timer.first }?.restSec ?: 60,
-                onCancel = { restTimer = null },
+                totalSec = workout.exercises.firstOrNull { it.name == name }?.restSec ?: 60,
+                onCancel = { restExercise = null },
             )
         }
     }
@@ -294,9 +302,9 @@ private fun ExerciseCard(
             }
 
             // Progressive-overload cues: what you have to beat today.
-            val hasStats = stats != null &&
+            if (stats != null &&
                 (stats.allTimeBestLbs != null || stats.lastTopSet != null || stats.est1RmLbs != null)
-            if (hasStats && stats != null) {
+            ) {
                 Spacer(Modifier.height(8.dp))
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -375,15 +383,15 @@ private fun ExerciseCard(
                 Spacer(Modifier.width(8.dp))
                 Button(
                     onClick = {
-                        val w = weightText.toDoubleOrNull()
-                        val r = repsText.toIntOrNull()
+                        val w = weightText.toDecimalOrNull()
+                        val r = repsText.toWholeNumberOrNull()
                         if (w != null && w > 0 && r != null && r > 0) {
                             onLogSet(exercise.name, w, r)
                             onRestStart()
                         }
                     },
-                    enabled = weightText.toDoubleOrNull()?.let { it > 0 } == true &&
-                        repsText.toIntOrNull()?.let { it > 0 } == true,
+                    enabled = weightText.toDecimalOrNull()?.let { it > 0 } == true &&
+                        repsText.toWholeNumberOrNull()?.let { it > 0 } == true,
                 ) {
                     Text("Log")
                 }

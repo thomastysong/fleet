@@ -47,6 +47,27 @@ class DailyPlannerTest {
         assertTrue(tasks.none { it.category == TaskCategory.DOSE })
     }
 
+    private fun sleepTask(date: LocalDate) =
+        DailyPlanner.tasksFor(date, onCycle(date)).first { it.id == "sleep" }
+
+    @Test
+    fun `friday and saturday nights are late before a weekend wake-up`() {
+        val friday = monday.plusDays(4)
+        assertEquals("10:00 PM", sleepTask(friday).time)
+        assertEquals("10:00 PM", sleepTask(saturday).time)
+        assertTrue("6:30" in sleepTask(friday).detail)
+    }
+
+    @Test
+    fun `sunday through thursday nights are early before a 4-30 wake-up`() {
+        val sunday = saturday.plusDays(1)
+        assertEquals("9:00 PM", sleepTask(sunday).time)
+        assertTrue("4:30" in sleepTask(sunday).detail)
+        for (offset in 0L..3L) {
+            assertEquals("9:00 PM", sleepTask(monday.plusDays(offset)).time)
+        }
+    }
+
     @Test
     fun `task ids are unique within a day`() {
         val ids = DailyPlanner.tasksFor(monday, onCycle(monday)).map { it.id }

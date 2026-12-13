@@ -6,6 +6,8 @@ import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateIntAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -22,7 +24,9 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Alarm
 import androidx.compose.material.icons.filled.DateRange
+import androidx.compose.material.icons.filled.NotificationsOff
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -37,17 +41,22 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.musclequest.app.data.Settings
@@ -59,8 +68,18 @@ import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
 
 private val fmt = DateTimeFormatter.ofPattern("EEEE, MMM d, yyyy", Locale.US)
+
+// Matches SettingsStore.setStartWeight's clamp.
+private const val MIN_START_WEIGHT_LBS = 80
+private const val MAX_START_WEIGHT_LBS = 400
+
+// Press-and-hold auto-repeat for steppers with a wide range.
+private const val HOLD_REPEAT_DELAY_MS = 400L
+private const val HOLD_REPEAT_INTERVAL_MS = 70L
 
 private val SURPLUS_OPTIONS = listOf(
     250 to "Lean",
@@ -75,17 +94,25 @@ private fun kcalFmt(value: Int): String = "%,d".format(Locale.US, value)
 fun SettingsScreen(
     settings: Settings?,
     targets: MacroTargets,
+    /** The system drops our notifications (permission denied or app notifications off). */
+    notificationsBlocked: Boolean,
+    /** False on API 31+ when exact alarms are denied and reminders run inexact. */
+    exactAlarmsAllowed: Boolean,
     onSetCycleStart: (LocalDate) -> Unit,
     onSetActiveWeeks: (Int) -> Unit,
     onSetReminders: (Boolean) -> Unit,
+    onOpenNotificationSettings: () -> Unit,
+    onRequestExactAlarms: () -> Unit,
     onSetAge: (Int) -> Unit,
     onSetHeight: (Int) -> Unit,
     onSetIsMale: (Boolean) -> Unit,
     onSetActivity: (ActivityLevel) -> Unit,
     onSetSurplus: (Int) -> Unit,
+    onSetStartWeight: (Int) -> Unit,
 ) {
     if (settings == null) return
-    var showDatePicker by remember { mutableStateOf(false) }
+    // Saveable so an open picker survives rotation and dark-mode switches.
+    var showDatePicker by rememberSaveable { mutableStateOf(false) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -112,10 +139,20 @@ fun SettingsScreen(
                 onSetIsMale = onSetIsMale,
                 onSetActivity = onSetActivity,
                 onSetSurplus = onSetSurplus,
+                onSetStartWeight = onSetStartWeight,
             )
         }
         item { TargetsCard(targets) }
-        item { RemindersCard(settings.remindersEnabled, onSetReminders) }
+        item {
+            RemindersCard(
+                enabled = settings.remindersEnabled,
+                notificationsBlocked = notificationsBlocked,
+                exactAlarmsAllowed = exactAlarmsAllowed,
+                onSetReminders = onSetReminders,
+                onOpenNotificationSettings = onOpenNotificationSettings,
+                onRequestExactAlarms = onRequestExactAlarms,
+            )
+        }
         item { Spacer(Modifier.height(88.dp)) }
     }
 
@@ -210,6 +247,7 @@ private fun BodyProfileCard(
     onSetIsMale: (Boolean) -> Unit,
     onSetActivity: (ActivityLevel) -> Unit,
     onSetSurplus: (Int) -> Unit,
+    onSetStartWeight: (Int) -> Unit,
 ) {
     SettingsCard {
         Eyebrow("💪 ABOUT YOU")
@@ -234,6 +272,26 @@ private fun BodyProfileCard(
             value = "${settings.heightInches / 12}'${settings.heightInches % 12}\"",
             onDecrement = { onSetHeight(settings.heightInches - 1) },
             onIncrement = { onSetHeight(settings.heightInches + 1) },
+        )
+        Spacer(Modifier.height(6.dp))
+        val startWeight = settings.startWeightLbs.roundToInt()
+        StepperRow(
+            label = "Start weight",
+            value = "$startWeight lb",
+            onDecrement = {
+                onSetStartWeight((startWeight - 1).coerceIn(MIN_START_WEIGHT_LBS, MAX_START_WEIGHT_LBS))
+            },
+            onIncrement = {
+                onSetStartWeight((startWeight + 1).coerceIn(MIN_START_WEIGHT_LBS, MAX_START_WEIGHT_LBS))
+            },
+            repeatOnHold = true,
+        )
+        Spacer(Modifier.height(2.dp))
+        Text(
+            "Used for your targets until your first weigh-in on the Progress tab. " +
+                "Hold − or + to move faster.",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
 
         Spacer(Modifier.height(12.dp))
@@ -399,9 +457,18 @@ private fun TargetRow(emoji: String, label: String, value: String) {
 }
 
 @Composable
-private fun RemindersCard(enabled: Boolean, onSetReminders: (Boolean) -> Unit) {
+private fun RemindersCard(
+    enabled: Boolean,
+    notificationsBlocked: Boolean,
+    exactAlarmsAllowed: Boolean,
+    onSetReminders: (Boolean) -> Unit,
+    onOpenNotificationSettings: () -> Unit,
+    onRequestExactAlarms: () -> Unit,
+) {
+    // Never claim reminders are on while the system drops every notification.
+    val on = enabled && !notificationsBlocked
     val eyebrowColor by animateColorAsState(
-        targetValue = if (enabled) {
+        targetValue = if (on) {
             MaterialTheme.colorScheme.primary
         } else {
             MaterialTheme.colorScheme.onSurfaceVariant
@@ -412,7 +479,7 @@ private fun RemindersCard(enabled: Boolean, onSetReminders: (Boolean) -> Unit) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(
-                    if (enabled) "🔔 REMINDERS" else "🔕 REMINDERS",
+                    if (on) "🔔 REMINDERS" else "🔕 REMINDERS",
                     style = MaterialTheme.typography.labelMedium,
                     color = eyebrowColor,
                 )
@@ -427,7 +494,54 @@ private fun RemindersCard(enabled: Boolean, onSetReminders: (Boolean) -> Unit) {
                 )
             }
             Spacer(Modifier.width(12.dp))
-            Switch(checked = enabled, onCheckedChange = onSetReminders)
+            Switch(checked = on, onCheckedChange = onSetReminders)
+        }
+
+        if (notificationsBlocked) {
+            Spacer(Modifier.height(12.dp))
+            Surface(
+                onClick = onOpenNotificationSettings,
+                modifier = Modifier.fillMaxWidth(),
+                shape = MaterialTheme.shapes.small,
+                color = MaterialTheme.colorScheme.errorContainer,
+                contentColor = MaterialTheme.colorScheme.onErrorContainer,
+            ) {
+                Row(
+                    Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        Icons.Filled.NotificationsOff,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            "Notifications are blocked — tap to fix",
+                            style = MaterialTheme.typography.titleSmall,
+                        )
+                        Text(
+                            "Reminders can't reach you until MuscleQuest is allowed to notify.",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                }
+            }
+        } else if (on && !exactAlarmsAllowed) {
+            Spacer(Modifier.height(12.dp))
+            Text(
+                "Dose reminders can drift by up to an hour. Allow exact alarms " +
+                    "for to-the-minute 4:30 AM reminders.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(8.dp))
+            OutlinedButton(onClick = onRequestExactAlarms) {
+                Icon(Icons.Filled.Alarm, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Allow exact alarms")
+            }
         }
     }
 }
@@ -460,13 +574,17 @@ private fun GroupLabel(text: String) {
     Spacer(Modifier.height(4.dp))
 }
 
-/** "- value +" row with tonal icon buttons and an animated value swap. */
+/**
+ * "- value +" row with tonal icon buttons and an animated value swap.
+ * With [repeatOnHold], holding a button keeps stepping, for wide ranges.
+ */
 @Composable
 private fun StepperRow(
     label: String,
     value: String,
     onDecrement: () -> Unit,
     onIncrement: () -> Unit,
+    repeatOnHold: Boolean = false,
 ) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text(
@@ -475,13 +593,12 @@ private fun StepperRow(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.weight(1f),
         )
-        FilledTonalIconButton(onClick = onDecrement, modifier = Modifier.size(36.dp)) {
-            Icon(
-                Icons.Filled.Remove,
-                contentDescription = "Decrease $label",
-                modifier = Modifier.size(18.dp),
-            )
-        }
+        StepButton(
+            icon = Icons.Filled.Remove,
+            contentDescription = "Decrease $label",
+            onStep = onDecrement,
+            repeatOnHold = repeatOnHold,
+        )
         AnimatedContent(targetState = value, label = "stepper-$label") { v ->
             Text(
                 v,
@@ -490,12 +607,47 @@ private fun StepperRow(
                 modifier = Modifier.widthIn(min = 76.dp),
             )
         }
-        FilledTonalIconButton(onClick = onIncrement, modifier = Modifier.size(36.dp)) {
-            Icon(
-                Icons.Filled.Add,
-                contentDescription = "Increase $label",
-                modifier = Modifier.size(18.dp),
-            )
+        StepButton(
+            icon = Icons.Filled.Add,
+            contentDescription = "Increase $label",
+            onStep = onIncrement,
+            repeatOnHold = repeatOnHold,
+        )
+    }
+}
+
+@Composable
+private fun StepButton(
+    icon: ImageVector,
+    contentDescription: String,
+    onStep: () -> Unit,
+    repeatOnHold: Boolean,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    // Set once a hold has auto-stepped, so the click on release doesn't add one more.
+    val repeated = remember { mutableStateOf(false) }
+    if (repeatOnHold) {
+        val pressed by interactionSource.collectIsPressedAsState()
+        val currentOnStep by rememberUpdatedState(onStep)
+        LaunchedEffect(pressed) {
+            if (pressed) {
+                delay(HOLD_REPEAT_DELAY_MS)
+                while (true) {
+                    repeated.value = true
+                    currentOnStep()
+                    delay(HOLD_REPEAT_INTERVAL_MS)
+                }
+            } else {
+                // Runs after the release's click has been handled.
+                repeated.value = false
+            }
         }
+    }
+    FilledTonalIconButton(
+        onClick = { if (!repeated.value) onStep() },
+        modifier = Modifier.size(36.dp),
+        interactionSource = interactionSource,
+    ) {
+        Icon(icon, contentDescription = contentDescription, modifier = Modifier.size(18.dp))
     }
 }

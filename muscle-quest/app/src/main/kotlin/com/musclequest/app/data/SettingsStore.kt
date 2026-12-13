@@ -1,8 +1,12 @@
 package com.musclequest.app.data
 
 import android.content.Context
+import android.util.Log
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
+import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -10,11 +14,18 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.musclequest.app.domain.ActivityLevel
 import com.musclequest.app.domain.BodyProfile
 import com.musclequest.app.domain.CycleEngine
+import java.io.IOException
 import java.time.LocalDate
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
 
-private val Context.dataStore by preferencesDataStore(name = "settings")
+// A corrupt preferences file is replaced with defaults instead of failing
+// every read (and with it, every launch).
+private val Context.dataStore by preferencesDataStore(
+    name = "settings",
+    corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() },
+)
 
 data class Settings(
     val cycleStartEpochDay: Long,
@@ -54,21 +65,24 @@ class SettingsStore(private val context: Context) {
         val START_WEIGHT = intPreferencesKey("start_weight_lbs")
     }
 
-    val settings: Flow<Settings> = context.dataStore.data.map { prefs ->
-        Settings(
-            cycleStartEpochDay = prefs[Keys.CYCLE_START] ?: LocalDate.now().toEpochDay(),
-            activeWeeks = prefs[Keys.ACTIVE_WEEKS] ?: CycleEngine.DEFAULT_ACTIVE_WEEKS,
-            remindersEnabled = prefs[Keys.REMINDERS] ?: true,
-            ageYears = prefs[Keys.AGE] ?: 31,
-            heightInches = prefs[Keys.HEIGHT_IN] ?: 72,
-            isMale = prefs[Keys.IS_MALE] ?: true,
-            activity = prefs[Keys.ACTIVITY]?.let { name ->
-                ActivityLevel.entries.firstOrNull { it.name == name }
-            } ?: ActivityLevel.MODERATE,
-            surplusKcal = prefs[Keys.SURPLUS] ?: 400,
-            startWeightLbs = (prefs[Keys.START_WEIGHT] ?: 170).toDouble(),
-        )
-    }
+    /** Falls back to defaults when the file can't be read (IOException). */
+    val settings: Flow<Settings> = context.dataStore.data
+        .catch { e -> if (e is IOException) emit(emptyPreferences()) else throw e }
+        .map { prefs ->
+            Settings(
+                cycleStartEpochDay = prefs[Keys.CYCLE_START] ?: LocalDate.now().toEpochDay(),
+                activeWeeks = prefs[Keys.ACTIVE_WEEKS] ?: CycleEngine.DEFAULT_ACTIVE_WEEKS,
+                remindersEnabled = prefs[Keys.REMINDERS] ?: true,
+                ageYears = prefs[Keys.AGE] ?: 31,
+                heightInches = prefs[Keys.HEIGHT_IN] ?: 72,
+                isMale = prefs[Keys.IS_MALE] ?: true,
+                activity = prefs[Keys.ACTIVITY]?.let { name ->
+                    ActivityLevel.entries.firstOrNull { it.name == name }
+                } ?: ActivityLevel.MODERATE,
+                surplusKcal = prefs[Keys.SURPLUS] ?: 400,
+                startWeightLbs = (prefs[Keys.START_WEIGHT] ?: 170).toDouble(),
+            )
+        }
 
     /**
      * The cycle-start default must be made durable on first launch: a value
@@ -83,41 +97,54 @@ class SettingsStore(private val context: Context) {
         }
     }
 
+    /** A failed write (e.g. a full disk) keeps the old value instead of crashing the caller. */
+    private suspend fun update(transform: (MutablePreferences) -> Unit) {
+        try {
+            context.dataStore.edit { transform(it) }
+        } catch (e: IOException) {
+            Log.w(TAG, "Couldn't save settings", e)
+        }
+    }
+
     suspend fun setCycleStart(date: LocalDate) {
-        context.dataStore.edit { it[Keys.CYCLE_START] = date.toEpochDay() }
+        update { it[Keys.CYCLE_START] = date.toEpochDay() }
     }
 
     suspend fun setActiveWeeks(weeks: Int) {
-        context.dataStore.edit {
+        update {
             it[Keys.ACTIVE_WEEKS] = weeks.coerceIn(CycleEngine.DEFAULT_ACTIVE_WEEKS, CycleEngine.MAX_ACTIVE_WEEKS)
         }
     }
 
     suspend fun setRemindersEnabled(enabled: Boolean) {
-        context.dataStore.edit { it[Keys.REMINDERS] = enabled }
+        update { it[Keys.REMINDERS] = enabled }
     }
 
     suspend fun setAge(years: Int) {
-        context.dataStore.edit { it[Keys.AGE] = years.coerceIn(16, 90) }
+        update { it[Keys.AGE] = years.coerceIn(16, 90) }
     }
 
     suspend fun setHeightInches(inches: Int) {
-        context.dataStore.edit { it[Keys.HEIGHT_IN] = inches.coerceIn(48, 90) }
+        update { it[Keys.HEIGHT_IN] = inches.coerceIn(48, 90) }
     }
 
     suspend fun setIsMale(male: Boolean) {
-        context.dataStore.edit { it[Keys.IS_MALE] = male }
+        update { it[Keys.IS_MALE] = male }
     }
 
     suspend fun setActivity(level: ActivityLevel) {
-        context.dataStore.edit { it[Keys.ACTIVITY] = level.name }
+        update { it[Keys.ACTIVITY] = level.name }
     }
 
     suspend fun setSurplus(kcal: Int) {
-        context.dataStore.edit { it[Keys.SURPLUS] = kcal.coerceIn(0, 1000) }
+        update { it[Keys.SURPLUS] = kcal.coerceIn(0, 1000) }
     }
 
     suspend fun setStartWeight(lbs: Int) {
-        context.dataStore.edit { it[Keys.START_WEIGHT] = lbs.coerceIn(80, 400) }
+        update { it[Keys.START_WEIGHT] = lbs.coerceIn(80, 400) }
+    }
+
+    private companion object {
+        const val TAG = "SettingsStore"
     }
 }

@@ -39,6 +39,38 @@ class XpTest {
     }
 
     @Test
+    fun `streak counts banked perfect days ending yesterday`() {
+        val today = 1_000L
+        val banked = setOf(today - 1, today - 2, today - 3, today - 5)
+        assertEquals(3, Xp.streak(banked, today, todayPerfect = false))
+        assertEquals(4, Xp.streak(banked, today, todayPerfect = true))
+    }
+
+    @Test
+    fun `streak breaks when yesterday was not banked`() {
+        val today = 1_000L
+        assertEquals(0, Xp.streak(setOf(today - 2, today - 3), today, todayPerfect = false))
+        assertEquals(1, Xp.streak(setOf(today - 2, today - 3), today, todayPerfect = true))
+        assertEquals(0, Xp.streak(emptySet(), today, todayPerfect = false))
+    }
+
+    @Test
+    fun `streak ignores a banked row for today`() {
+        // Today's row exists once it's perfect; an uncheck revokes it, so only
+        // todayPerfect decides whether today counts.
+        val today = 1_000L
+        assertEquals(0, Xp.streak(setOf(today), today, todayPerfect = false))
+    }
+
+    @Test
+    fun `streak walk keeps its year cap`() {
+        val today = 10_000L
+        val banked = (today - 500 until today).toSet()
+        assertEquals(366, Xp.streak(banked, today, todayPerfect = false))
+        assertEquals(366, Xp.streak(banked, today, todayPerfect = true))
+    }
+
+    @Test
     fun `ranks resolve for any level`() {
         assertEquals("Rookie", Xp.rankForLevel(1))
         assertEquals("Gainz Goblin", Xp.rankForLevel(11))

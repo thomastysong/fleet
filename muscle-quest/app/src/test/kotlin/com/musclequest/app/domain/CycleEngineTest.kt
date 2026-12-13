@@ -56,6 +56,28 @@ class CycleEngineTest {
     }
 
     @Test
+    fun `active window covers exactly the on-cycle days`() {
+        val active = CycleEngine.activeEpochDays(start, 4)
+        assertEquals(28L, active.last - active.first + 1)
+        for (day in active) {
+            assertEquals(Phase.ON_CYCLE, CycleEngine.status(LocalDate.ofEpochDay(day), start, 4).phase)
+        }
+        assertEquals(Phase.PCT, CycleEngine.status(LocalDate.ofEpochDay(active.last + 1), start, 4).phase)
+    }
+
+    @Test
+    fun `pct window covers exactly the pct days`() {
+        for (weeks in listOf(4, 6, 8)) {
+            val pct = CycleEngine.pctEpochDays(start, weeks)
+            assertEquals(CycleEngine.PCT_DAYS.toLong(), pct.last - pct.first + 1)
+            for (day in pct) {
+                assertEquals(Phase.PCT, CycleEngine.status(LocalDate.ofEpochDay(day), start, weeks).phase)
+            }
+            assertEquals(Phase.RECOVERY, CycleEngine.status(LocalDate.ofEpochDay(pct.last + 1), start, weeks).phase)
+        }
+    }
+
+    @Test
     fun `before the start date reports days until start`() {
         val s = CycleEngine.status(start.minusDays(3), start, 4)
         assertEquals(Phase.MAINTENANCE, s.phase)

@@ -25,7 +25,8 @@ data class PlannedTask(
  * 4:30 (empty stomach, >= 60 min before the first calories), train fasted-ish,
  * shake after, meals through early afternoon, then a food gap so the 4:30 PM
  * dose lands on an empty stomach, dinner 45 min later, lights out at 9.
- * Weekends shift everything two hours later and swap the workout for recovery.
+ * Weekends shift everything two hours later and swap the workout for recovery;
+ * bedtime follows the next morning, so Fri and Sat nights are lights out at 10.
  */
 object DailyPlanner {
 
@@ -37,7 +38,8 @@ object DailyPlanner {
     const val FUEL_PROTEIN_XP = 20
 
     fun tasksFor(date: LocalDate, status: CycleStatus): List<PlannedTask> {
-        val weekend = date.dayOfWeek == DayOfWeek.SATURDAY || date.dayOfWeek == DayOfWeek.SUNDAY
+        val weekend = date.dayOfWeek.isWeekendDay()
+        val nextDayWeekend = date.plusDays(1).dayOfWeek.isWeekendDay()
         val tasks = mutableListOf<PlannedTask>()
 
         // --- Morning ---
@@ -170,15 +172,20 @@ object DailyPlanner {
             xp = 10,
             category = TaskCategory.HYDRATION,
         )
+        // Bedtime follows the NEXT morning's wake-up: Fri and Sat nights run
+        // late before a 6:30 weekend wake, every other night is early for 4:30.
         tasks += PlannedTask(
             id = "sleep",
-            time = if (weekend) "10:00 PM" else "9:00 PM",
+            time = if (nextDayWeekend) "10:00 PM" else "9:00 PM",
             title = "Lights out",
-            detail = "7.5 h minimum. Growth happens in deep sleep — protect it like a PR.",
+            detail = "7.5 h minimum before the ${if (nextDayWeekend) "6:30" else "4:30"} AM wake-up. " +
+                "Growth happens in deep sleep — protect it like a PR.",
             xp = 15,
             category = TaskCategory.RECOVERY,
         )
 
         return tasks
     }
+
+    private fun DayOfWeek.isWeekendDay(): Boolean = this == DayOfWeek.SATURDAY || this == DayOfWeek.SUNDAY
 }
