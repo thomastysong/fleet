@@ -16,7 +16,10 @@ import kotlinx.coroutines.launch
  * arrives before the first unlock, so a phone that restarts overnight still
  * gets its morning reminder; [MuscleQuestApp.syncReminders] schedules from the
  * device-protected mirror then. Also re-syncs when the exact-alarm permission
- * is granted, so reminders switch to exact timing at once.
+ * is granted, so reminders switch to exact timing at once, and after an app
+ * update: AlarmManager keeps a package's alarms across an update, so without
+ * a re-sync the old build's alarms (and slot meanings) would fire until the
+ * app next ran.
  */
 class BootReceiver : BroadcastReceiver() {
 
@@ -26,6 +29,7 @@ class BootReceiver : BroadcastReceiver() {
         Intent.ACTION_TIMEZONE_CHANGED,
         Intent.ACTION_TIME_CHANGED,
         AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED,
+        Intent.ACTION_MY_PACKAGE_REPLACED,
     )
 
     override fun onReceive(context: Context, intent: Intent) {

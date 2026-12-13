@@ -54,6 +54,13 @@ interface CompletionDao {
     )
     suspend fun countForTaskBetween(taskId: String, fromEpochDay: Long, toEpochDay: Long): Int
 
+    /** Days (inclusive range) on which [taskId] was completed. */
+    @Query(
+        "SELECT epochDay FROM completions WHERE taskId = :taskId " +
+            "AND epochDay BETWEEN :fromEpochDay AND :toEpochDay",
+    )
+    suspend fun daysForTaskBetween(taskId: String, fromEpochDay: Long, toEpochDay: Long): List<Long>
+
     @Query("SELECT COUNT(*) FROM completions WHERE epochDay = :epochDay AND taskId = :taskId")
     suspend fun existsForDay(epochDay: Long, taskId: String): Int
 }

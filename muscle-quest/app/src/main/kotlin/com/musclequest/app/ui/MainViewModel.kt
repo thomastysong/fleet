@@ -58,6 +58,8 @@ data class TodayUiState(
     val status: CycleStatus? = null,
     val tasks: List<TaskUi> = emptyList(),
     val perfectDay: Boolean = false,
+    /** Today's perfect-day bonus row is stored; lags [perfectDay] only until a plan change is reconciled. */
+    val perfectDayBanked: Boolean = false,
     val streak: Int = 0,
     val totalXp: Long = 0,
     val level: LevelInfo = Xp.levelInfo(0),
@@ -125,9 +127,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         Triple(date, s, CycleEngine.status(date, s.cycleStart, s.activeWeeks))
     }
 
-    // 366-day window so computeStreak's year-long walk never runs out of data.
+    // Window covers computeStreak's year-long walk, so it never runs out of data.
     private val recentCompletions = today.flatMapLatest { date ->
-        repo.completionDao.since(date.minusDays(366).toEpochDay())
+        repo.completionDao.since(date.minusDays(Repository.STREAK_LOOKBACK_DAYS).toEpochDay())
     }
 
     val todayState: StateFlow<TodayUiState> = combine(
@@ -139,13 +141,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val tasks = DailyPlanner.tasksFor(date, status)
         val todayRows = recent.filter { it.epochDay == epochDay }
         val doneIds = todayRows.map { it.taskId }.toSet()
-        val perfect = tasks.all { it.id in doneIds }
+        // Same rule the repository banks the bonus by, so watchPerfectDay sees
+        // a mismatch only when the stored bonus really is out of date.
+        val perfect = Repository.isPerfectDay(tasks.map { it.id }, doneIds)
         val streak = computeStreak(date, recent, includeToday = perfect)
         TodayUiState(
             date = date,
             status = status,
             tasks = tasks.map { TaskUi(it, it.id in doneIds) },
             perfectDay = perfect,
+            perfectDayBanked = DailyPlanner.PERFECT_DAY_TASK_ID in doneIds,
             streak = streak,
             totalXp = totalXp,
             level = Xp.levelInfo(totalXp),
@@ -186,10 +191,22 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private val latestWeight = repo.weightDao.all().map { it.lastOrNull()?.weightLbs }
 
-    /** Live science targets — recomputed whenever profile or weight changes. */
-    val targetsState: StateFlow<MacroTargets> = combine(settingsStore.settings, latestWeight) { s, w ->
+    /**
+     * Targets from the real profile, or null until settings have been read.
+     * XP writes that depend on the protein target use this, never the
+     * display default below.
+     */
+    private val loadedTargets: StateFlow<MacroTargets?> = combine(settingsStore.settings, latestWeight) { s, w ->
         NutritionEngine.targets(s.profile(w))
-    }.stateIn(viewModelScope, SharingStarted.Eagerly, FuelUiState().targets)
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    /** Live science targets — recomputed whenever profile or weight changes. */
+    val targetsState: StateFlow<MacroTargets> = loadedTargets
+        .map { it ?: FuelUiState().targets }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, FuelUiState().targets)
+
+    /** 0 while the profile is unknown: Repository then neither banks nor revokes the protein bonus. */
+    private fun proteinTargetForXp(): Int = loadedTargets.value?.proteinG ?: 0
 
     private val todayFood = today.flatMapLatest { repo.foodDao.forDay(it.toEpochDay()) }
 
@@ -261,6 +278,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }.stateIn(viewModelScope, SharingStarted.Eagerly, ProgressUiState())
 
     init {
+        watchPerfectDay()
         watchAchievements()
     }
 
@@ -349,7 +367,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 fatG = fatG,
                 loggedAtMillis = System.currentTimeMillis(),
             )
-            val hitTarget = repo.logFood(entry, fuelState.value.targets.proteinG)
+            val hitTarget = repo.logFood(entry, proteinTargetForXp())
             _events.send(
                 if (hitTarget) {
                     "🎯 Protein target hit! +${DailyPlanner.FUEL_PROTEIN_XP} XP"
@@ -361,7 +379,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun deleteFood(entry: FoodEntry) {
-        viewModelScope.launch { repo.deleteFood(entry, fuelState.value.targets.proteinG) }
+        viewModelScope.launch { repo.deleteFood(entry, proteinTargetForXp()) }
     }
 
     fun setAge(years: Int) = viewModelScope.launch { settingsStore.setAge(years) }
@@ -375,6 +393,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     // Cycle changes move phase boundaries, so reminder alarms are re-derived
     // after every write (sequentially, to avoid racing the DataStore read).
+    // Today's perfect-day bonus follows the new plan through watchPerfectDay.
     fun setCycleStart(date: LocalDate) = viewModelScope.launch {
         settingsStore.setCycleStart(date)
         MuscleQuestApp.syncReminders(getApplication())
@@ -388,6 +407,28 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun setRemindersEnabled(enabled: Boolean) = viewModelScope.launch {
         settingsStore.setRemindersEnabled(enabled)
         MuscleQuestApp.syncReminders(getApplication())
+    }
+
+    /**
+     * A plan change can finish or reopen today without a check-off (a later
+     * cycle start drops the open dose tasks, an earlier one adds them, and so
+     * can a settings reset or an app update). The streak counts past days by
+     * their stored bonus row, so whenever today's state shows the row out of
+     * step with the plan, it is banked or revoked to match; otherwise a day
+     * shown as perfect would drop out of the streak tomorrow.
+     *
+     * Driven by the state itself rather than by the setters, so a repair cut
+     * short (the process dying right after a settings write) is redone on the
+     * next launch. It can't loop: the reconcile re-reads the day in a
+     * transaction, and the row it writes brings the two sides back in step.
+     */
+    private fun watchPerfectDay() {
+        viewModelScope.launch {
+            todayState.collect { t ->
+                if (t.status == null || t.perfectDay == t.perfectDayBanked) return@collect
+                repo.reconcilePerfectDay(t.date, t.tasks.map { it.task.id }, System.currentTimeMillis())
+            }
+        }
     }
 
     /**

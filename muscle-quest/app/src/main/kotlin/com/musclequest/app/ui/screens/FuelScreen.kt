@@ -363,6 +363,8 @@ private fun CustomEntryDialog(
     var carbs by rememberSaveable { mutableStateOf("") }
     var fat by rememberSaveable { mutableStateOf("") }
     val kcalValue = kcal.toWholeNumberOrNull() ?: 0
+    val canLog = name.isNotBlank() && kcalValue > 0 &&
+        listOf(kcal, protein, carbs, fat).none(::isInvalidMacro)
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -388,15 +390,17 @@ private fun CustomEntryDialog(
         },
         confirmButton = {
             TextButton(
-                enabled = name.isNotBlank() && kcalValue > 0,
+                enabled = canLog,
                 onClick = {
-                    onConfirm(
-                        name.trim(),
-                        kcalValue,
-                        protein.toWholeNumberOrNull() ?: 0,
-                        carbs.toWholeNumberOrNull() ?: 0,
-                        fat.toWholeNumberOrNull() ?: 0,
-                    )
+                    if (canLog) {
+                        onConfirm(
+                            name.trim(),
+                            kcalValue,
+                            protein.toWholeNumberOrNull() ?: 0,
+                            carbs.toWholeNumberOrNull() ?: 0,
+                            fat.toWholeNumberOrNull() ?: 0,
+                        )
+                    }
                 },
             ) { Text("Log it") }
         },
@@ -415,15 +419,18 @@ private fun MacroField(
 ) {
     OutlinedTextField(
         value = value,
-        // Whole numbers only. Reject the edit rather than stripping characters:
-        // filtering "12.5" down to "125" would silently log 10x the grams.
-        onValueChange = { new ->
-            val trimmed = new.trim()
-            if (trimmed.length <= 5 && trimmed.all { it.isDigit() }) onChange(trimmed)
-        },
+        // Keep the text exactly as typed and flag it instead of filtering it. Dropping a
+        // keystroke doesn't help: the field falls back to "12", the next '5' makes "125", and
+        // 10x the grams get logged. The dialog won't log while any field is flagged.
+        onValueChange = { if (it.length <= 6) onChange(it) },
         label = { Text(label) },
+        isError = isInvalidMacro(value),
         singleLine = true,
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
         modifier = modifier,
     )
 }
+
+/** A blank macro logs as 0; anything else has to be a whole number (so "12.5" blocks 'Log it'). */
+private fun isInvalidMacro(text: String): Boolean =
+    text.isNotBlank() && text.toWholeNumberOrNull() == null

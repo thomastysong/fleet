@@ -86,6 +86,13 @@ class MainActivity : ComponentActivity() {
     private var enableRemindersOnGrant = false
     private var enableRemindersOnReturn = false
 
+    // Set from launch until the result arrives. Android answers a second request
+    // in that window at once with an empty "cancelled" result, so don't send one.
+    private var notificationRequestInFlight = false
+
+    /** shouldShowRequestPermissionRationale just before the request in flight was launched. */
+    private var rationaleBeforeRequest = false
+
     /** Activity-level snackbar messages (the ViewModel's events cover everything else). */
     private val messages = Channel<String>(Channel.BUFFERED)
 
@@ -100,6 +107,8 @@ class MainActivity : ComponentActivity() {
         savedInstanceState?.let {
             enableRemindersOnGrant = it.getBoolean(STATE_ENABLE_ON_GRANT)
             enableRemindersOnReturn = it.getBoolean(STATE_ENABLE_ON_RETURN)
+            notificationRequestInFlight = it.getBoolean(STATE_REQUEST_IN_FLIGHT)
+            rationaleBeforeRequest = it.getBoolean(STATE_RATIONALE_BEFORE_REQUEST)
         }
         refreshPermissionState()
         // Auto-prompt once ever, on a real first creation only. Rotation, a
@@ -246,6 +255,7 @@ class MainActivity : ComponentActivity() {
         if (enableRemindersOnReturn) {
             enableRemindersOnReturn = false
             if (!notificationsBlocked) {
+                clearNotificationDismissals()
                 // Persists the flag and re-syncs the alarms itself.
                 viewModel.setRemindersEnabled(true)
                 return
@@ -258,6 +268,8 @@ class MainActivity : ComponentActivity() {
         super.onSaveInstanceState(outState)
         outState.putBoolean(STATE_ENABLE_ON_GRANT, enableRemindersOnGrant)
         outState.putBoolean(STATE_ENABLE_ON_RETURN, enableRemindersOnReturn)
+        outState.putBoolean(STATE_REQUEST_IN_FLIGHT, notificationRequestInFlight)
+        outState.putBoolean(STATE_RATIONALE_BEFORE_REQUEST, rationaleBeforeRequest)
     }
 
     /** Re-arms alarms so an exact-alarm grant made in system settings takes effect at once. */
@@ -297,34 +309,80 @@ class MainActivity : ComponentActivity() {
     private fun notificationsUnavailable(): Boolean =
         !NotificationManagerCompat.from(this).areNotificationsEnabled() || !hasNotificationPermission()
 
+    private fun notificationRationale(): Boolean =
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS)
+
     /**
      * Whether the system dialog can still appear: never denied before, or denied
      * once (rationale = true). shouldShowRequestPermissionRationale is false both
      * before the first ask and after a permanent denial, hence the stored flag.
+     * A dismissal (Back, tap outside) leaves it false too, and so does a
+     * permanent denial we never saw, so after [DISMISSALS_BEFORE_SETTINGS] such
+     * results in a row we go to system settings instead.
      */
     private fun canRequestNotificationPermission(): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return false
         if (hasNotificationPermission()) return false
-        return !permissionPrefs.getBoolean(KEY_NOTIF_DENIED, false) ||
-            shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS)
+        if (notificationRationale()) return true
+        return !permissionPrefs.getBoolean(KEY_NOTIF_DENIED, false) &&
+            permissionPrefs.getInt(KEY_NOTIF_DISMISSALS, 0) < DISMISSALS_BEFORE_SETTINGS
+    }
+
+    /**
+     * A grant ends a run of dismissals. Called from the grant paths rather than
+     * refreshPermissionState, so onCreate/onResume never load the prefs file on
+     * the main thread; the count is only ever written on API 33+.
+     */
+    private fun clearNotificationDismissals() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            permissionPrefs.edit { remove(KEY_NOTIF_DISMISSALS) }
+        }
     }
 
     private fun launchNotificationPermission() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || notificationRequestInFlight) return
         permissionPrefs.edit { putBoolean(KEY_NOTIF_PROMPTED, true) }
+        rationaleBeforeRequest = notificationRationale()
+        // Set before launch(): a synchronous result clears it inside the call.
+        notificationRequestInFlight = true
         notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
     }
 
-    private fun onNotificationPermissionResult(granted: Boolean) {
+    private fun onNotificationPermissionResult(result: Boolean) {
+        notificationRequestInFlight = false
         val wantedReminders = enableRemindersOnGrant
         enableRemindersOnGrant = false
-        if (granted) {
+        // An empty "cancelled" result (a duplicate request) can arrive while the
+        // user allows the real one, so trust the actual permission state.
+        if (result || hasNotificationPermission()) {
+            clearNotificationDismissals()
             if (wantedReminders) viewModel.setRemindersEnabled(true)
         } else {
-            permissionPrefs.edit { putBoolean(KEY_NOTIF_DENIED, true) }
+            // Rationale before -> after the request: false -> true is the first real
+            // denial, true -> false the second, permanent one (the system stops
+            // showing the dialog and the rationale goes false). true -> true is a
+            // dismissal (Back, tap outside). false -> false is a dismissal, or no
+            // dialog at all after a permanent denial we never saw.
+            val rationaleNow = notificationRationale()
+            val permanentDenial = rationaleBeforeRequest && !rationaleNow
+            val realDenial = permanentDenial || (!rationaleBeforeRequest && rationaleNow)
+            val dismissals = if (!rationaleBeforeRequest && !rationaleNow) {
+                permissionPrefs.getInt(KEY_NOTIF_DISMISSALS, 0) + 1
+            } else {
+                0
+            }
+            permissionPrefs.edit {
+                // Only the permanent denial needs the flag: while the rationale is
+                // set, it says by itself that the dialog can still appear.
+                if (permanentDenial) putBoolean(KEY_NOTIF_DENIED, true)
+                putInt(KEY_NOTIF_DISMISSALS, dismissals)
+            }
             // Never leave the switch claiming reminders work while every one is dropped.
             viewModel.setRemindersEnabled(false)
-            messages.trySend("🔕 Reminders are off: notifications aren't allowed. Fix it anytime in Settings.")
+            if (realDenial) {
+                messages.trySend("🔕 Reminders are off: notifications aren't allowed. Fix it anytime in Settings.")
+            }
         }
         refreshPermissionState()
     }
@@ -340,6 +398,11 @@ class MainActivity : ComponentActivity() {
 
     /** Shows the permission dialog while it can still appear, else the app's notification settings. */
     private fun fixNotifications() {
+        if (notificationRequestInFlight) {
+            // The dialog is already on its way; only record that reminders are wanted.
+            enableRemindersOnGrant = true
+            return
+        }
         if (canRequestNotificationPermission()) {
             enableRemindersOnGrant = true
             launchNotificationPermission()
@@ -382,7 +445,13 @@ class MainActivity : ComponentActivity() {
         const val PREFS_NAME = "main_activity"
         const val KEY_NOTIF_PROMPTED = "notif_prompted"
         const val KEY_NOTIF_DENIED = "notif_denied"
+        const val KEY_NOTIF_DISMISSALS = "notif_dismissals"
         const val STATE_ENABLE_ON_GRANT = "enable_reminders_on_grant"
         const val STATE_ENABLE_ON_RETURN = "enable_reminders_on_return"
+        const val STATE_REQUEST_IN_FLIGHT = "notification_request_in_flight"
+        const val STATE_RATIONALE_BEFORE_REQUEST = "rationale_before_request"
+
+        /** Not-granted results that left the rationale false, in a row, before we stop asking. */
+        const val DISMISSALS_BEFORE_SETTINGS = 2
     }
 }

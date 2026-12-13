@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Log
 import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.MutablePreferences
+import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
@@ -16,9 +17,11 @@ import com.musclequest.app.domain.BodyProfile
 import com.musclequest.app.domain.CycleEngine
 import java.io.IOException
 import java.time.LocalDate
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.retryWhen
 
 // A corrupt preferences file is replaced with defaults instead of failing
 // every read (and with it, every launch).
@@ -65,24 +68,46 @@ class SettingsStore(private val context: Context) {
         val START_WEIGHT = intPreferencesKey("start_weight_lbs")
     }
 
-    /** Falls back to defaults when the file can't be read (IOException). */
+    /**
+     * Live settings. A read error (IOException) is retried with a capped
+     * backoff instead of ending the flow or standing in defaults, so
+     * collectors get no value until the real values can be read (collectors
+     * that seed their own default, like stateIn, still show it meanwhile).
+     * A corrupt file is not an error here: the corruption handler durably
+     * resets it to defaults.
+     */
     val settings: Flow<Settings> = context.dataStore.data
-        .catch { e -> if (e is IOException) emit(emptyPreferences()) else throw e }
-        .map { prefs ->
-            Settings(
-                cycleStartEpochDay = prefs[Keys.CYCLE_START] ?: LocalDate.now().toEpochDay(),
-                activeWeeks = prefs[Keys.ACTIVE_WEEKS] ?: CycleEngine.DEFAULT_ACTIVE_WEEKS,
-                remindersEnabled = prefs[Keys.REMINDERS] ?: true,
-                ageYears = prefs[Keys.AGE] ?: 31,
-                heightInches = prefs[Keys.HEIGHT_IN] ?: 72,
-                isMale = prefs[Keys.IS_MALE] ?: true,
-                activity = prefs[Keys.ACTIVITY]?.let { name ->
-                    ActivityLevel.entries.firstOrNull { it.name == name }
-                } ?: ActivityLevel.MODERATE,
-                surplusKcal = prefs[Keys.SURPLUS] ?: 400,
-                startWeightLbs = (prefs[Keys.START_WEIGHT] ?: 170).toDouble(),
-            )
+        .retryWhen { e, attempt ->
+            if (e !is IOException) return@retryWhen false
+            Log.w(TAG, "Couldn't read settings; retrying", e)
+            delay(retryDelayMillis(attempt))
+            true
         }
+        .map(::toSettings)
+
+    /**
+     * One strict read for callers that act on or persist the result (the
+     * reminder sync): a read error is thrown, never retried or defaulted.
+     */
+    suspend fun readOnce(): Settings = toSettings(context.dataStore.data.first())
+
+    private fun toSettings(prefs: Preferences) = Settings(
+        cycleStartEpochDay = prefs[Keys.CYCLE_START] ?: LocalDate.now().toEpochDay(),
+        activeWeeks = prefs[Keys.ACTIVE_WEEKS] ?: CycleEngine.DEFAULT_ACTIVE_WEEKS,
+        remindersEnabled = prefs[Keys.REMINDERS] ?: true,
+        ageYears = prefs[Keys.AGE] ?: 31,
+        heightInches = prefs[Keys.HEIGHT_IN] ?: 72,
+        isMale = prefs[Keys.IS_MALE] ?: true,
+        activity = prefs[Keys.ACTIVITY]?.let { name ->
+            ActivityLevel.entries.firstOrNull { it.name == name }
+        } ?: ActivityLevel.MODERATE,
+        surplusKcal = prefs[Keys.SURPLUS] ?: 400,
+        startWeightLbs = (prefs[Keys.START_WEIGHT] ?: 170).toDouble(),
+    )
+
+    // 200 ms, doubling, capped at 5 s; the shift is clamped so it can't overflow.
+    private fun retryDelayMillis(attempt: Long): Long =
+        (RETRY_BASE_MS shl attempt.coerceAtMost(5).toInt()).coerceAtMost(RETRY_MAX_MS)
 
     /**
      * The cycle-start default must be made durable on first launch: a value
@@ -146,5 +171,7 @@ class SettingsStore(private val context: Context) {
 
     private companion object {
         const val TAG = "SettingsStore"
+        const val RETRY_BASE_MS = 200L
+        const val RETRY_MAX_MS = 5_000L
     }
 }

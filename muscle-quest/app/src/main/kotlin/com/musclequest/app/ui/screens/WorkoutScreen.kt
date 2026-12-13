@@ -1,5 +1,6 @@
 package com.musclequest.app.ui.screens
 
+import android.os.SystemClock
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
@@ -79,19 +80,25 @@ fun WorkoutScreen(
         return
     }
 
-    // One shared rest timer for the whole screen: exercise name + end timestamp.
-    // Saveable, so it survives tab switches, rotation and process death. The end time is
-    // wall-clock based (System.currentTimeMillis), so the countdown resumes where it should.
+    // One shared rest timer for the whole screen: exercise name + end time.
+    // Saveable, so it survives tab switches, rotation and process death. Times come from
+    // SystemClock.elapsedRealtime(), which keeps counting while the process is dead and, unlike
+    // the wall clock, can't be set back, so the countdown resumes where it should. It restarts
+    // from zero at boot, but saved state doesn't survive a reboot either.
     var restExercise by rememberSaveable { mutableStateOf<String?>(null) }
     var restEndAt by rememberSaveable { mutableLongStateOf(0L) }
-    var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(restExercise, restEndAt) {
+    var nowMillis by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
+    val restTotalMs = 1000L * (workout.exercises.firstOrNull { it.name == restExercise }?.restSec ?: 60)
+    // Running means it ends within one full rest. A restored end time further out than that
+    // can't be a real rest on this clock, so it's dropped instead of showing an overlong countdown.
+    val restRunning = restExercise != null && restEndAt - nowMillis in 1L..restTotalMs
+    LaunchedEffect(restExercise, restEndAt, restTotalMs) {
         if (restExercise == null) return@LaunchedEffect
         val endAt = restEndAt
         while (true) {
-            val now = System.currentTimeMillis()
+            val now = SystemClock.elapsedRealtime()
             nowMillis = now
-            if (now >= endAt) {
+            if (endAt - now !in 1L..restTotalMs) {
                 restExercise = null
                 break
             }
@@ -121,7 +128,7 @@ fun WorkoutScreen(
                     onLogSet = onLogSet,
                     onDeleteSet = onDeleteSet,
                     onRestStart = {
-                        val start = System.currentTimeMillis()
+                        val start = SystemClock.elapsedRealtime()
                         nowMillis = start
                         restEndAt = start + exercise.restSec * 1000L
                         restExercise = exercise.name
@@ -152,7 +159,7 @@ fun WorkoutScreen(
         // The time check keeps a rest that already ran out while the screen was away
         // (another tab, or the process was killed) from flashing back as "0:00".
         AnimatedVisibility(
-            visible = restExercise != null && nowMillis < restEndAt,
+            visible = restRunning,
             enter = fadeIn() + slideInVertically { -it },
             exit = fadeOut() + slideOutVertically { -it },
             modifier = Modifier
@@ -164,7 +171,7 @@ fun WorkoutScreen(
                 exerciseName = name,
                 endAtMillis = restEndAt,
                 nowMillis = nowMillis,
-                totalSec = workout.exercises.firstOrNull { it.name == name }?.restSec ?: 60,
+                totalMs = restTotalMs,
                 onCancel = { restExercise = null },
             )
         }
@@ -405,12 +412,12 @@ private fun RestTimerPill(
     exerciseName: String,
     endAtMillis: Long,
     nowMillis: Long,
-    totalSec: Int,
+    totalMs: Long,
     onCancel: () -> Unit,
 ) {
-    val remainingMs = (endAtMillis - nowMillis).coerceAtLeast(0L)
+    val remainingMs = (endAtMillis - nowMillis).coerceIn(0L, totalMs.coerceAtLeast(0L))
     val remainingSec = ((remainingMs + 999) / 1000).toInt()
-    val fraction = if (totalSec > 0) remainingMs.toFloat() / (totalSec * 1000f) else 0f
+    val fraction = if (totalMs > 0) remainingMs.toFloat() / totalMs else 0f
     Surface(
         shape = CircleShape,
         color = MaterialTheme.colorScheme.secondaryContainer,
