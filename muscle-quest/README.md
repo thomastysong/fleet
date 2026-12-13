@@ -64,10 +64,36 @@ Requires JDK 17+ and the Android SDK (Android Studio installs both).
 
 ```bash
 cd muscle-quest
-./gradlew assembleDebug          # debug APK
-./gradlew test                   # domain unit tests
-./gradlew installDebug           # install to a connected device
+./gradlew assembleRelease        # optimized ~2 MB APK → app/build/outputs/apk/release/
+./gradlew assembleDebug          # debug APK (~20 MB, slower, debuggable)
+./gradlew testDebugUnitTest      # domain tests + Robolectric end-to-end smoke tests
+./gradlew installDebug           # install to a USB-connected device
 ```
+
+`assembleRelease` signs with your upload key when `keystore.properties`
+exists (see [PLAYSTORE.md](PLAYSTORE.md)); otherwise it falls back to the
+debug key so the APK is installable for sideload testing. A debug-key build
+and a release-key build can't update each other — uninstall one before
+installing the other.
+
+### Install on your phone (sideload)
+
+1. Copy `app-release.apk` to the phone (download it, or `adb install app-release.apk`).
+2. Tap it. Android asks to allow installs from that app (Chrome, Files, Drive…) — allow it once.
+3. Play Protect may warn that the app is from an unknown developer — choose **Install anyway**.
+4. On first launch, allow notifications so the 4:30 AM dose reminders fire.
+   For to-the-minute reminders on Android 14+, also allow
+   Settings → Apps → MuscleQuest → **Alarms & reminders**.
+
+### Tests
+
+`AppSmokeTest` launches the real `MainActivity` under Robolectric on API 26
+and 35 and walks every tab with real taps (check a task, log food, log
+weight, toggle reminders, open the cycle map, scroll every list). With
+native graphics it also records screenshots:
+`./gradlew testDebugUnitTest -Pmusclequest.shots=docs/screenshots`.
+If Maven Central rate-limits the large native-runtime jar, add
+`-Pmusclequest.legacyRobolectric` to run the same tests without rendering.
 
 > Verified: `assembleDebug` + all unit tests pass with AGP 8.13.2 /
 > Gradle 8.13 / JDK 17, and the app has been smoke-tested end to end on an

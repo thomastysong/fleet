@@ -1,3 +1,4 @@
+import java.util.Properties
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
@@ -19,8 +20,29 @@ android {
         versionName = "1.0.0"
     }
 
+    // Play uploads are signed with your own key from keystore.properties
+    // (git-ignored; see PLAYSTORE.md). Without it, release builds fall back to
+    // the debug key so the APK is still installable for sideload testing.
+    val keystoreProps = rootProject.file("keystore.properties")
+    signingConfigs {
+        if (keystoreProps.exists()) {
+            create("release") {
+                val p = Properties().apply { keystoreProps.inputStream().use { load(it) } }
+                storeFile = file(p.getProperty("storeFile"))
+                storePassword = p.getProperty("storePassword")
+                keyAlias = p.getProperty("keyAlias")
+                keyPassword = p.getProperty("keyPassword")
+            }
+        }
+    }
+
     buildTypes {
         release {
+            signingConfig = if (keystoreProps.exists()) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(
@@ -37,6 +59,25 @@ android {
 
     buildFeatures {
         compose = true
+    }
+
+    testOptions {
+        unitTests {
+            // Robolectric UI tests need merged resources and the manifest.
+            isIncludeAndroidResources = true
+            all {
+                // NATIVE renders real pixels for screenshots; -Pmusclequest.legacyRobolectric
+                // runs without the large native-runtime download (no screenshots).
+                val legacy = providers.gradleProperty("musclequest.legacyRobolectric").isPresent
+                it.systemProperty("robolectric.graphicsMode", if (legacy) "LEGACY" else "NATIVE")
+                if (legacy) it.systemProperty("robolectric.sqliteMode", "LEGACY")
+                it.systemProperty("roborazzi.test.record", "true")
+                // ./gradlew testDebugUnitTest -Pmusclequest.shots=<dir> to save screenshots elsewhere.
+                providers.gradleProperty("musclequest.shots").orNull?.let { dir ->
+                    it.systemProperty("musclequest.shots", file(dir).absolutePath)
+                }
+            }
+        }
     }
 }
 
@@ -64,6 +105,18 @@ dependencies {
     ksp(libs.androidx.room.compiler)
 
     testImplementation(libs.junit)
+    testImplementation(libs.robolectric) {
+        if (providers.gradleProperty("musclequest.legacyRobolectric").isPresent) {
+            exclude(group = "org.robolectric", module = "nativeruntime-dist-compat")
+        }
+    }
+    testImplementation(libs.roborazzi)
+    testImplementation(libs.roborazzi.compose)
+    testImplementation(libs.androidx.test.core)
+    testImplementation(libs.androidx.test.ext.junit)
+    testImplementation(platform(libs.androidx.compose.bom))
+    testImplementation(libs.androidx.compose.ui.test.junit4)
 
     debugImplementation(libs.androidx.compose.ui.tooling)
+    debugImplementation(libs.androidx.compose.ui.test.manifest)
 }
